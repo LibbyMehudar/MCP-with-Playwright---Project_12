@@ -1,14 +1,17 @@
 import asyncio
+import json
 from contextlib import AsyncExitStack
 from typing import Any
 
 import httpx
 
-from anthropic import Anthropic
+import cohere
 from client import MCPClient
 from dotenv import load_dotenv
 
 load_dotenv()
+
+MODEL = "command-a-03-2025"
 
 SYSTEM_PROMPT = (
     "You are a weather assistant. For a city in Israel, use the weather_Israel tools in order: "
@@ -27,10 +30,9 @@ class ChatHost:
         self.tool_clients: dict[str, tuple[MCPClient, str]] = {}
         self.clients_connected = False
         self.exit_stack = AsyncExitStack()
-        # self.anthropic = Anthropic()
-        # For Netfree
-        transport = httpx.HTTPTransport(verify=False)
-        self.anthropic = Anthropic(http_client=httpx.Client(transport=transport))
+        # The API key is read from CO_API_KEY in .env.
+        # verify=False: for Netfree
+        self.cohere = cohere.ClientV2(httpx_client=httpx.Client(verify=False, timeout=120))
 
     async def connect_mcp_clients(self):
         """Connect all configured MCP clients once."""
@@ -67,9 +69,12 @@ class ChatHost:
                     self.tool_clients[exposed_name] = (client, tool.name)
                     available_tools.append(
                         {
-                            "name": exposed_name,
-                            "description": f"[{client.client_name}] {tool.description}",
-                            "input_schema": tool.inputSchema,
+                            "type": "function",
+                            "function": {
+                                "name": exposed_name,
+                                "description": f"[{client.client_name}] {tool.description}",
+                                "parameters": tool.inputSchema,
+                            },
                         }
                     )
             except Exception as e:
@@ -83,37 +88,39 @@ class ChatHost:
 
 
     async def process_query(self, query: str) -> str:
-        """Process a query using Claude and available tools"""
-        messages = [{"role": "user", "content": query}]
+        """Process a query using Cohere and available tools"""
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": query},
+        ]
         available_tools = await self.get_available_tools()
         final_text = []
 
         while True:
-            response = self.anthropic.messages.create(
-                model="claude-haiku-4-5",
-                max_tokens=1000,
-                system=SYSTEM_PROMPT,
+            response = self.cohere.chat(
+                model=MODEL,
                 messages=messages,
-                tools=available_tools
+                tools=available_tools,
+            )
+            message = response.message
+
+            if not message.tool_calls:
+                for item in message.content or []:
+                    if item.type == "text":
+                        final_text.append(item.text)
+                break
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "tool_plan": message.tool_plan,
+                    "tool_calls": message.tool_calls,
+                }
             )
 
-            assistant_message_content = []
-            tool_results = []
-            saw_tool_use = False
-
-            for content in response.content:
-                assistant_message_content.append(content)
-
-                if content.type == 'text':
-                    final_text.append(content.text)
-                    continue
-
-                if content.type != 'tool_use':
-                    continue
-
-                saw_tool_use = True
-                tool_name = content.name
-                tool_args = content.input
+            for tool_call in message.tool_calls:
+                tool_name = tool_call.function.name
+                tool_args = json.loads(tool_call.function.arguments or "{}")
 
                 if tool_name not in self.tool_clients:
                     raise RuntimeError(f"Unknown tool requested by model: {tool_name}")
@@ -124,29 +131,21 @@ class ChatHost:
 
                 result = await client.session.call_tool(original_tool_name, tool_args)
                 final_text.append(f"[Calling tool {tool_name} with args {tool_args}]")
-                tool_results.append(
+                result_text = "\n".join(
+                    c.text for c in result.content if getattr(c, "type", None) == "text"
+                )
+                messages.append(
                     {
-                        "type": "tool_result",
-                        "tool_use_id": content.id,
-                        "content": result.content,
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": [
+                            {"type": "document", "document": {"data": result_text or "(empty)"}}
+                        ],
                     }
                 )
 
-            messages.append({
-                "role": "assistant",
-                "content": assistant_message_content
-            })
-
-            if not saw_tool_use:
-                break
-
-            messages.append({
-                "role": "user",
-                "content": tool_results
-            })
-
         return "\n".join(final_text)
-    
+
     async def chat_loop(self):
         """Run an interactive chat loop"""
         print("\nMCP Client Started!")

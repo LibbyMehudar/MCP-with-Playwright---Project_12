@@ -14,7 +14,7 @@
 
 ```
 ├── client.py          # MCP Client גנרי
-├── host.py            # צ'אט בטרמינל שמחבר את Claude לשרתי ה-MCP
+├── host.py            # צ'אט בטרמינל שמחבר את ה-LLM (Cohere) לשרתי ה-MCP
 ├── weather_USA.py     # MCP Server לארה"ב (API של NWS)
 └── weather_Israel.py  # MCP Server לישראל (Playwright + weather2day)
 ```
@@ -35,12 +35,12 @@
 
 ## 🚀 התקנה והרצה
 
-דרישות: [uv](https://docs.astral.sh/uv/) ומפתח API של Anthropic.
+דרישות: [uv](https://docs.astral.sh/uv/) ומפתח API של [Cohere](https://dashboard.cohere.com/api-keys). מפתח Trial חינמי מספיק.
 
 ```bash
 uv sync                                # התקנת התלויות
 uv run playwright install chromium     # התקנת דפדפן עבור Playwright
-cp .env.example .env                   # ולהכניס את המפתח ל-ANTHROPIC_API_KEY
+cp .env.example .env                   # ולהכניס את המפתח ל-CO_API_KEY
 uv run host.py                         # הפעלת הצ'אט
 ```
 
@@ -52,6 +52,11 @@ HEADLESS=1
 ```
 
 > הערה: ה-host וה-browser מוגדרים להתעלם משגיאות SSL, כדי שיעבדו גם מאחורי סינון כמו Netfree.
+
+## 🤖 למה Cohere?
+
+התבנית המקורית השתמשה ב-Anthropic. בפרויקט הזה ה-host עובד עם Cohere (מודל `command-a-03-2025`),
+ושרתי ה-MCP נשארו בלי שינוי. זה מראה את היתרון של MCP: אפשר להחליף את ה-LLM בלי לגעת בכלים.
 
 ## 💬 דוגמאות לשאלות
 
